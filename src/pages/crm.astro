@@ -1,0 +1,633 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { getSessionUser } from '../lib/auth';
+import {
+  exportCrmSnapshotToEmulatorS3,
+  getEmulatorSettings,
+  isEmulatorAvailable,
+  listEmulatorS3Snapshots,
+} from '../lib/aws-emulator';
+import {
+  addCustomer,
+  addDeal,
+  deleteCustomer,
+  listAllProfiles,
+  listCustomersForUser,
+  listDealsForUser,
+  listTeamSummaries,
+  updateCustomer,
+  updateDealStage,
+  type CustomerStatus,
+  type DealStage,
+} from '../lib/crm-store';
+
+// Validación explícita de sesión en el servidor (regla AGENTS.md)
+const user = getSessionUser(Astro.cookies);
+if (!user) {
+  return Astro.redirect('/login');
+}
+
+let feedback = '';
+let feedbackError = '';
+
+if (Astro.request.method === 'POST') {
+  const formData = await Astro.request.formData();
+  const action = String(formData.get('action') || '');
+
+  if (action === 'create') {
+    const name = String(formData.get('name') || '').trim();
+    const company = String(formData.get('company') || '').trim();
+    const email = String(formData.get('email') || '').trim();
+    const phone = String(formData.get('phone') || '').trim();
+    const status = String(formData.get('status') || 'lead') as CustomerStatus;
+    const dealValue = Number(formData.get('dealValue') || 0);
+    const notes = String(formData.get('notes') || '').trim();
+    const ownerId = String(formData.get('ownerId') || '').trim() || undefined;
+
+    if (name && company && email) {
+      await addCustomer({ name, company, email, phone, status, dealValue, notes }, user, ownerId);
+      feedback = `Cliente "${name}" creado correctamente.`;
+    } else {
+      feedbackError = 'Nombre, empresa y correo son obligatorios.';
+    }
+  } else if (action === 'update') {
+    const id = String(formData.get('id') || '');
+    const status = String(formData.get('status') || 'lead') as CustomerStatus;
+    const dealValue = Number(formData.get('dealValue') || 0);
+    const phone = String(formData.get('phone') || '').trim();
+    const notes = String(formData.get('notes') || '').trim();
+    const ownerId = String(formData.get('ownerId') || '').trim() || undefined;
+
+    const ok = await updateCustomer(id, { status, dealValue, phone, notes, ownerId }, user);
+    if (ok) {
+      feedback = 'Cliente actualizado correctamente.';
+    } else {
+      feedbackError = 'No tienes permisos para editar este cliente.';
+    }
+  } else if (action === 'delete') {
+    const id = String(formData.get('id') || '');
+    const ok = await deleteCustomer(id, user);
+    if (ok) {
+      feedback = 'Cliente eliminado correctamente.';
+    } else {
+      feedbackError = 'No tienes permisos para eliminar este cliente.';
+    }
+  } else if (action === 'create_deal') {
+    const customerId = String(formData.get('customerId') || '');
+    const title = String(formData.get('title') || '').trim();
+    const value = Number(formData.get('value') || 0);
+    const stage = String(formData.get('stage') || 'prospecting') as DealStage;
+
+    if (customerId && title) {
+      const created = await addDeal({ customerId, title, value, stage }, user);
+      if (created) {
+        feedback = `Oportunidad "${title}" creada en etapa ${stage}.`;
+      } else {
+        feedbackError = 'No se pudo asociar la oportunidad al cliente seleccionado.';
+      }
+    } else {
+      feedbackError = 'Selecciona un cliente e ingresa un título para la oportunidad.';
+    }
+  } else if (action === 'update_deal_stage') {
+    const dealId = String(formData.get('dealId') || '');
+    const stage = String(formData.get('stage') || 'prospecting') as DealStage;
+    const ok = await updateDealStage(dealId, stage, user);
+    if (ok) {
+      feedback = 'Etapa de oportunidad actualizada.';
+    } else {
+      feedbackError = 'No tienes permisos para actualizar esta oportunidad.';
+    }
+  } else if (action === 'export_s3') {
+    if (user.role !== 'admin') {
+      feedbackError = 'Solo el rol admin puede exportar respaldos hacia Amazon S3 (AWS Emulator).';
+    } else {
+      try {
+        const [snapshotCustomers, snapshotDeals] = await Promise.all([
+          listCustomersForUser(user),
+          listDealsForUser(user),
+        ]);
+        const result = await exportCrmSnapshotToEmulatorS3(user, {
+          exportedBy: user.email,
+          exportedAt: new Date().toISOString(),
+          customersCount: snapshotCustomers.length,
+          dealsCount: snapshotDeals.length,
+          customers: snapshotCustomers,
+          deals: snapshotDeals,
+        });
+        feedback = `Respaldo exportado a S3 emulado: s3://${result.bucket}/${result.key} (${result.sizeBytes} bytes).`;
+      } catch (err) {
+        feedbackError =
+          err instanceof Error ? err.message : 'Error al exportar respaldo hacia AWS Emulator S3.';
+      }
+    }
+  }
+}
+
+const searchQuery = Astro.url.searchParams.get('q') || '';
+const statusFilter = Astro.url.searchParams.get('status') || 'all';
+
+const emulatorActive = isEmulatorAvailable();
+const emulatorSettings = getEmulatorSettings();
+
+const [customers, allVisibleCustomers, deals, profiles, teamSummaries, s3Snapshots] =
+  await Promise.all([
+    listCustomersForUser(user, { query: searchQuery, status: statusFilter }),
+    listCustomersForUser(user),
+    listDealsForUser(user),
+    listAllProfiles(user),
+    listTeamSummaries(user),
+    user.role === 'admin' ? listEmulatorS3Snapshots(user) : Promise.resolve([]),
+  ]);
+
+const stageLabels: Record<DealStage, string> = {
+  prospecting: 'Prospección',
+  qualified: 'Calificado',
+  proposal: 'Propuesta',
+  won: 'Ganado',
+  lost: 'Perdido',
+};
+---
+
+<BaseLayout title="Administración CRM" user={user}>
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div>
+        <h1 class="text-2xl sm:text-3xl font-bold text-white">Administración del CRM</h1>
+        <p class="text-sm text-slate-400 mt-1">
+          {user.role === 'admin'
+            ? 'Modo Administrador: acceso completo a toda la cartera, reasignación de responsables y directorio de roles.'
+            : 'Modo Agente: administras los clientes y oportunidades asignados a tu cartera.'}
+        </p>
+      </div>
+      <a
+        href="/dashboard"
+        class="inline-flex items-center justify-center px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-sm font-medium transition-colors"
+      >
+        &larr; Volver al Dashboard
+      </a>
+    </div>
+
+    {feedback && (
+      <div class="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-sm">
+        {feedback}
+      </div>
+    )}
+
+    {feedbackError && (
+      <div class="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm">
+        {feedbackError}
+      </div>
+    )}
+
+    <!-- Formulario Nuevo Cliente -->
+    <div class="p-6 rounded-2xl bg-slate-900/70 border border-slate-800">
+      <h2 class="text-lg font-semibold text-white mb-4">Registrar Nuevo Cliente</h2>
+      <form method="POST" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <input type="hidden" name="action" value="create" />
+        <input
+          name="name"
+          type="text"
+          required
+          placeholder="Nombre completo"
+          class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+        />
+        <input
+          name="company"
+          type="text"
+          required
+          placeholder="Empresa"
+          class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+        />
+        <input
+          name="email"
+          type="email"
+          required
+          placeholder="correo@empresa.cl"
+          class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+        />
+        <input
+          name="phone"
+          type="text"
+          placeholder="Teléfono (+56 9 ...)"
+          class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+        />
+        <select
+          name="status"
+          class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+        >
+          <option value="lead">Lead</option>
+          <option value="active">Activo</option>
+          <option value="inactive">Inactivo</option>
+        </select>
+        <input
+          name="dealValue"
+          type="number"
+          min="0"
+          step="100"
+          placeholder="Valor estimado (USD)"
+          class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+        />
+        {user.role === 'admin' && profiles.length > 0 && (
+          <select
+            name="ownerId"
+            class="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-amber-500/30 text-white text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+          >
+            <option value={user.id}>Asignar a: {user.name} (Yo)</option>
+            {profiles
+              .filter((p) => p.id !== user.id)
+              .map((p) => (
+                <option value={p.id}>
+                  Asignar a: {p.name} ({p.role})
+                </option>
+              ))}
+          </select>
+        )}
+        <input
+          name="notes"
+          type="text"
+          placeholder="Notas comerciales..."
+          class={`${user.role === 'admin' ? 'sm:col-span-1' : 'sm:col-span-2'} px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500`}
+        />
+        <button
+          type="submit"
+          class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition-colors cursor-pointer"
+        >
+          + Agregar Cliente
+        </button>
+      </form>
+    </div>
+
+    <!-- Buscador y Filtros + Tabla de Clientes -->
+    <div class="rounded-2xl bg-slate-900/70 border border-slate-800 overflow-hidden">
+      <div class="px-6 py-4 border-b border-slate-800 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <h2 class="text-base font-semibold text-white">Cartera de Clientes ({customers.length})</h2>
+        <form method="GET" class="flex flex-wrap items-center gap-2.5">
+          <input
+            name="q"
+            type="text"
+            value={searchQuery}
+            placeholder="Buscar cliente, empresa o correo..."
+            class="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-white text-xs w-56 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          <select
+            name="status"
+            class="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="all" selected={statusFilter === 'all'}>Todos los estados</option>
+            <option value="lead" selected={statusFilter === 'lead'}>Lead</option>
+            <option value="active" selected={statusFilter === 'active'}>Activo</option>
+            <option value="inactive" selected={statusFilter === 'inactive'}>Inactivo</option>
+          </select>
+          <button
+            type="submit"
+            class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+          >
+            Filtrar
+          </button>
+          {(searchQuery || statusFilter !== 'all') && (
+            <a href="/crm" class="text-xs text-indigo-400 hover:text-indigo-300 px-1">
+              Limpiar
+            </a>
+          )}
+        </form>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-sm">
+          <thead class="bg-slate-950/60 text-slate-400 text-xs uppercase">
+            <tr>
+              <th class="px-6 py-3">Cliente</th>
+              <th class="px-6 py-3">Contacto</th>
+              <th class="px-6 py-3">Estado</th>
+              <th class="px-6 py-3">Valor</th>
+              <th class="px-6 py-3">Responsable</th>
+              <th class="px-6 py-3 text-right">Acciones</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-800/70">
+            {customers.length === 0 ? (
+              <tr>
+                <td colspan="6" class="px-6 py-8 text-center text-slate-400">
+                  No se encontraron clientes con los filtros actuales.
+                </td>
+              </tr>
+            ) : (
+              customers.map((c) => (
+                <tr class="hover:bg-slate-800/30 transition-colors align-top">
+                  <td class="px-6 py-4">
+                    <div class="font-medium text-white">{c.name}</div>
+                    <div class="text-xs text-slate-400">{c.company}</div>
+                    {c.notes && <div class="text-xs text-slate-500 mt-1 max-w-xs">{c.notes}</div>}
+                  </td>
+                  <td class="px-6 py-4">
+                    <div class="text-slate-300">{c.email}</div>
+                    <div class="text-xs text-slate-500">{c.phone}</div>
+                  </td>
+                  <td class="px-6 py-4">
+                    <span
+                      class={`px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                        c.status === 'active'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : c.status === 'lead'
+                          ? 'bg-amber-500/15 text-amber-300'
+                          : 'bg-slate-700/50 text-slate-300'
+                      }`}
+                    >
+                      {c.status}
+                    </span>
+                  </td>
+                  <td class="px-6 py-4 text-slate-200">${c.dealValue.toLocaleString('en-US')}</td>
+                  <td class="px-6 py-4 text-slate-400">{c.ownerName}</td>
+                  <td class="px-6 py-4 text-right space-y-2">
+                    <div class="flex items-center justify-end gap-2">
+                      <details class="inline-block text-left">
+                        <summary class="list-none cursor-pointer px-3 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 text-xs font-medium transition-colors">
+                          Editar
+                        </summary>
+                        <form
+                          method="POST"
+                          class="mt-2 p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2 w-64 text-left"
+                        >
+                          <input type="hidden" name="action" value="update" />
+                          <input type="hidden" name="id" value={c.id} />
+                          <select
+                            name="status"
+                            class="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs"
+                          >
+                            <option value="lead" selected={c.status === 'lead'}>lead</option>
+                            <option value="active" selected={c.status === 'active'}>active</option>
+                            <option value="inactive" selected={c.status === 'inactive'}>inactive</option>
+                          </select>
+                          <input
+                            name="dealValue"
+                            type="number"
+                            min="0"
+                            step="100"
+                            value={c.dealValue}
+                            class="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs"
+                          />
+                          <input
+                            name="phone"
+                            type="text"
+                            value={c.phone}
+                            placeholder="Teléfono"
+                            class="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs"
+                          />
+                          {user.role === 'admin' && profiles.length > 0 && (
+                            <select
+                              name="ownerId"
+                              class="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-amber-500/30 text-white text-xs"
+                            >
+                              {profiles.map((p) => (
+                                <option value={p.id} selected={p.id === c.ownerId}>
+                                  {p.name} ({p.role})
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <input
+                            name="notes"
+                            type="text"
+                            value={c.notes}
+                            placeholder="Notas"
+                            class="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs"
+                          />
+                          <button
+                            type="submit"
+                            class="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Guardar cambios
+                          </button>
+                        </form>
+                      </details>
+
+                      <form method="POST" class="inline">
+                        <input type="hidden" name="action" value="delete" />
+                        <input type="hidden" name="id" value={c.id} />
+                        <button
+                          type="submit"
+                          class="px-3 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-medium transition-colors cursor-pointer"
+                        >
+                          Eliminar
+                        </button>
+                      </form>
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Sección Oportunidades / Deals -->
+    <div id="deals" class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div class="p-6 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4">
+        <h2 class="text-base font-semibold text-white">Nueva Oportunidad (Deal)</h2>
+        <form method="POST" class="space-y-3">
+          <input type="hidden" name="action" value="create_deal" />
+          <select
+            name="customerId"
+            required
+            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="">Selecciona un cliente...</option>
+            {allVisibleCustomers.map((c) => (
+              <option value={c.id}>{c.name} — {c.company}</option>
+            ))}
+          </select>
+          <input
+            name="title"
+            type="text"
+            required
+            placeholder="Título de la oportunidad"
+            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          <input
+            name="value"
+            type="number"
+            min="0"
+            step="100"
+            required
+            placeholder="Monto (USD)"
+            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          <select
+            name="stage"
+            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="prospecting">Prospección</option>
+            <option value="qualified">Calificado</option>
+            <option value="proposal">Propuesta</option>
+            <option value="won">Ganado</option>
+            <option value="lost">Perdido</option>
+          </select>
+          <button
+            type="submit"
+            class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition-colors cursor-pointer"
+          >
+            + Crear Oportunidad
+          </button>
+        </form>
+      </div>
+
+      <div class="lg:col-span-2 rounded-2xl bg-slate-900/70 border border-slate-800 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+          <h2 class="text-base font-semibold text-white">Oportunidades Activas ({deals.length})</h2>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm">
+            <thead class="bg-slate-950/60 text-slate-400 text-xs uppercase">
+              <tr>
+                <th class="px-5 py-3">Oportunidad</th>
+                <th class="px-5 py-3">Valor</th>
+                <th class="px-5 py-3">Responsable</th>
+                <th class="px-5 py-3">Etapa</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/70">
+              {deals.map((d) => (
+                <tr class="hover:bg-slate-800/30 transition-colors">
+                  <td class="px-5 py-3.5">
+                    <div class="font-medium text-white">{d.title}</div>
+                    <div class="text-xs text-slate-400">{d.customerName} &bull; {d.company}</div>
+                  </td>
+                  <td class="px-5 py-3.5 text-slate-200">${d.value.toLocaleString('en-US')}</td>
+                  <td class="px-5 py-3.5 text-slate-400">{d.ownerName}</td>
+                  <td class="px-5 py-3.5">
+                    <form method="POST" class="flex items-center gap-2">
+                      <input type="hidden" name="action" value="update_deal_stage" />
+                      <input type="hidden" name="dealId" value={d.id} />
+                      <select
+                        name="stage"
+                        class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                      >
+                        {(Object.keys(stageLabels) as DealStage[]).map((st) => (
+                          <option value={st} selected={d.stage === st}>
+                            {stageLabels[st]}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="submit"
+                        class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
+                      >
+                        Actualizar
+                      </button>
+                    </form>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sección Exclusiva Admin: Gestión de Usuarios y Roles -->
+    {user.role === 'admin' && (
+      <div class="rounded-2xl bg-slate-900/70 border border-amber-500/25 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+          <div>
+            <h2 class="text-base font-semibold text-white">Directorio de Usuarios y Roles (Admin)</h2>
+            <p class="text-xs text-slate-400">Resumen de cuentas registradas en <code class="text-slate-300">crm_profiles</code> y su cartera actual.</p>
+          </div>
+          <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+            RBAC Admin Only
+          </span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm">
+            <thead class="bg-slate-950/60 text-slate-400 text-xs uppercase">
+              <tr>
+                <th class="px-6 py-3">Usuario</th>
+                <th class="px-6 py-3">Correo</th>
+                <th class="px-6 py-3">Rol</th>
+                <th class="px-6 py-3">Clientes</th>
+                <th class="px-6 py-3">Pipeline Asignado</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/70">
+              {teamSummaries.map((m) => (
+                <tr class="hover:bg-slate-800/30 transition-colors">
+                  <td class="px-6 py-3.5 font-medium text-white">{m.name}</td>
+                  <td class="px-6 py-3.5 text-slate-300">{m.email}</td>
+                  <td class="px-6 py-3.5">
+                    <span
+                      class={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+                        m.role === 'admin'
+                          ? 'bg-amber-500/15 text-amber-300'
+                          : 'bg-emerald-500/15 text-emerald-300'
+                      }`}
+                    >
+                      {m.role}
+                    </span>
+                  </td>
+                  <td class="px-6 py-3.5 text-slate-300">{m.customerCount} ({m.activeCount} activos)</td>
+                  <td class="px-6 py-3.5 text-indigo-300 font-medium">${m.pipelineValue.toLocaleString('en-US')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    )}
+
+    {user.role === 'admin' && (
+      <div class="rounded-2xl bg-slate-900/70 border border-cyan-500/25 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h2 class="text-base font-semibold text-white">Respaldos en Amazon S3 (AWS Emulator)</h2>
+            <p class="text-xs text-slate-400">
+              Exporta un snapshot JSON completo de clientes y deals hacia{' '}
+              <code class="text-cyan-300">s3://{emulatorSettings.bucketName}/</code> en{' '}
+              <code class="text-slate-300">{emulatorSettings.endpoint}</code>.
+            </p>
+          </div>
+          {emulatorActive ? (
+            <form method="POST">
+              <input type="hidden" name="action" value="export_s3" />
+              <button
+                type="submit"
+                class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Exportar Snapshot JSON a S3
+              </button>
+            </form>
+          ) : (
+            <span class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-400 text-xs border border-slate-700">
+              Inicia con <code class="text-cyan-300">npm run dev:emulator</code>
+            </span>
+          )}
+        </div>
+
+        <div class="p-6">
+          {!emulatorActive ? (
+            <p class="text-xs text-slate-400">
+              AWS Emulator no está en ejecución en este momento. Ejecuta{' '}
+              <code class="text-cyan-300">npm run dev:emulator</code> para habilitar respaldos S3 locales.
+            </p>
+          ) : s3Snapshots.length === 0 ? (
+            <p class="text-xs text-slate-400">
+              Aún no hay snapshots en <code class="text-cyan-300">s3://{emulatorSettings.bucketName}/snapshots/</code>. Haz clic en
+              &ldquo;Exportar Snapshot JSON a S3&rdquo; para crear el primero.
+            </p>
+          ) : (
+            <div class="space-y-2">
+              {s3Snapshots.map((snap) => (
+                <div class="px-4 py-2.5 rounded-xl bg-slate-950/75 border border-slate-800 flex items-center justify-between text-xs">
+                  <code class="text-cyan-300">{snap.key}</code>
+                  <div class="text-slate-400 flex items-center gap-4">
+                    <span>{snap.size} bytes</span>
+                    <span>{snap.lastModified}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    )}
+  </div>
+</BaseLayout>

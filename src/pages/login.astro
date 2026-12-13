@@ -1,0 +1,140 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { authenticateUser, getSessionUser, setSessionCookie } from '../lib/auth';
+
+const existingUser = getSessionUser(Astro.cookies);
+if (existingUser) {
+  return Astro.redirect('/dashboard');
+}
+
+let errorMessage = '';
+let submittedEmail = '';
+
+if (Astro.request.method === 'POST') {
+  const formData = await Astro.request.formData();
+  const email = String(formData.get('email') || '');
+  const password = String(formData.get('password') || '');
+  submittedEmail = email;
+
+  const user = await authenticateUser(email, password);
+  if (user) {
+    setSessionCookie(Astro.cookies, user);
+    return Astro.redirect('/dashboard');
+  }
+  errorMessage = 'Credenciales inválidas. Verifica tu correo y contraseña.';
+}
+
+const demoAccounts = [
+  {
+    label: 'Admin',
+    name: 'Carolina Méndez',
+    email: 'admin@nexuscrm.cl',
+    pass: 'admin123',
+    badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  },
+  {
+    label: 'Agente 1',
+    name: 'Matías Rojas',
+    email: 'agente@nexuscrm.cl',
+    pass: 'agente123',
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  },
+  {
+    label: 'Agente 2',
+    name: 'Camila Fuentes',
+    email: 'camila@nexuscrm.cl',
+    pass: 'camila123',
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  },
+];
+---
+
+<BaseLayout title="Iniciar Sesión">
+  <div class="min-h-[calc(100vh-10rem)] flex items-center justify-center px-4 py-12">
+    <div class="w-full max-w-md bg-slate-900/80 border border-slate-800 rounded-2xl p-8 shadow-2xl">
+      <div class="mb-6 text-center">
+        <h1 class="text-2xl font-bold text-white">Iniciar sesión en NexusCRM</h1>
+        <p class="text-sm text-slate-400 mt-1">Accede a tu panel privado según tu rol</p>
+      </div>
+
+      {errorMessage && (
+        <div class="mb-5 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm">
+          {errorMessage}
+        </div>
+      )}
+
+      <form method="POST" class="space-y-4">
+        <div>
+          <label for="email" class="block text-sm font-medium text-slate-300 mb-1.5">
+            Correo electrónico
+          </label>
+          <input
+            id="email"
+            name="email"
+            type="email"
+            required
+            value={submittedEmail}
+            placeholder="admin@nexuscrm.cl"
+            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+        </div>
+
+        <div>
+          <label for="password" class="block text-sm font-medium text-slate-300 mb-1.5">
+            Contraseña
+          </label>
+          <input
+            id="password"
+            name="password"
+            type="password"
+            required
+            placeholder="••••••••"
+            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+        </div>
+
+        <button
+          type="submit"
+          class="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors shadow-lg shadow-indigo-600/20 cursor-pointer"
+        >
+          Entrar al CRM
+        </button>
+      </form>
+
+      <div class="mt-6 pt-5 border-t border-slate-800 text-xs text-slate-400 space-y-2.5">
+        <p class="font-semibold text-slate-300">Cuentas de prueba (clic para autocompletar):</p>
+        {demoAccounts.map((acc) => (
+          <button
+            type="button"
+            data-fill-email={acc.email}
+            data-fill-pass={acc.pass}
+            class="w-full p-2.5 rounded-lg bg-slate-950 hover:bg-slate-800/80 border border-slate-800/90 flex items-center justify-between text-left transition-colors cursor-pointer"
+          >
+            <div>
+              <span class={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold border mr-2 ${acc.badgeClass}`}>
+                {acc.label}
+              </span>
+              <span class="text-slate-200 font-medium">{acc.name}</span>
+              <div class="text-[11px] text-slate-400 mt-0.5">{acc.email}</div>
+            </div>
+            <code class="text-slate-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">{acc.pass}</code>
+          </button>
+        ))}
+      </div>
+    </div>
+  </div>
+
+  <script>
+    document.querySelectorAll<HTMLButtonElement>('[data-fill-email]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const emailInput = document.getElementById('email') as HTMLInputElement | null;
+        const passInput = document.getElementById('password') as HTMLInputElement | null;
+        if (emailInput && passInput) {
+          emailInput.value = btn.dataset.fillEmail || '';
+          passInput.value = btn.dataset.fillPass || '';
+          emailInput.focus();
+        }
+      });
+    });
+  </script>
+</BaseLayout>

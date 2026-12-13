@@ -1,0 +1,285 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { getSessionUser } from '../lib/auth';
+import { getEmulatorDashboardInfo } from '../lib/aws-emulator';
+import {
+  getDashboardMetrics,
+  listCustomersForUser,
+  listDealsForUser,
+  listTeamSummaries,
+  type DealStage,
+} from '../lib/crm-store';
+
+// Validación explícita de sesión en el servidor (regla AGENTS.md)
+const user = getSessionUser(Astro.cookies);
+if (!user) {
+  return Astro.redirect('/login');
+}
+
+const [metrics, allCustomers, allDeals, teamSummaries, emulatorInfo] = await Promise.all([
+  getDashboardMetrics(user),
+  listCustomersForUser(user),
+  listDealsForUser(user),
+  listTeamSummaries(user),
+  user.role === 'admin' ? getEmulatorDashboardInfo(user) : Promise.resolve(null),
+]);
+
+const recentCustomers = allCustomers.slice(0, 5);
+const recentDeals = allDeals.slice(0, 5);
+
+const stageLabels: Record<DealStage, { label: string; color: string }> = {
+  prospecting: { label: 'Prospección', color: 'bg-sky-500' },
+  qualified: { label: 'Calificado', color: 'bg-indigo-500' },
+  proposal: { label: 'Propuesta', color: 'bg-amber-500' },
+  won: { label: 'Ganado', color: 'bg-emerald-500' },
+  lost: { label: 'Perdido', color: 'bg-rose-500' },
+};
+
+const totalDealsValue = Object.values(metrics.stageBreakdown).reduce((acc, s) => acc + s.value, 0) || 1;
+---
+
+<BaseLayout title="Dashboard" user={user}>
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div>
+        <h1 class="text-2xl sm:text-3xl font-bold text-white">Dashboard Ejecutivo</h1>
+        <p class="text-sm text-slate-400 mt-1">
+          Bienvenido, <span class="text-slate-200 font-medium">{user.name}</span>.
+          {user.role === 'admin'
+            ? ' Tienes visibilidad global de toda la cartera y equipo.'
+            : ' Visualizando KPIs de tus clientes y oportunidades asignadas.'}
+        </p>
+      </div>
+      <a
+        href="/crm"
+        class="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition-colors"
+      >
+        Administrar Clientes &rarr;
+      </a>
+    </div>
+
+    <!-- KPIs -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800">
+        <p class="text-xs font-medium uppercase tracking-wider text-slate-400">Total Clientes</p>
+        <p class="text-3xl font-bold text-white mt-2">{metrics.totalCustomers}</p>
+      </div>
+      <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800">
+        <p class="text-xs font-medium uppercase tracking-wider text-slate-400">Cuentas Activas</p>
+        <p class="text-3xl font-bold text-emerald-400 mt-2">{metrics.activeCustomers}</p>
+      </div>
+      <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800">
+        <p class="text-xs font-medium uppercase tracking-wider text-slate-400">Leads</p>
+        <p class="text-3xl font-bold text-amber-400 mt-2">{metrics.leadsCount}</p>
+      </div>
+      <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800">
+        <p class="text-xs font-medium uppercase tracking-wider text-slate-400">Cartera Estimada</p>
+        <p class="text-3xl font-bold text-indigo-400 mt-2">
+          ${metrics.pipelineValue.toLocaleString('en-US')}
+        </p>
+      </div>
+      <div class="p-5 rounded-2xl bg-slate-900/70 border border-slate-800">
+        <p class="text-xs font-medium uppercase tracking-wider text-slate-400">Deals Ganados</p>
+        <p class="text-3xl font-bold text-cyan-400 mt-2">
+          ${metrics.wonDealsValue.toLocaleString('en-US')}
+        </p>
+      </div>
+    </div>
+
+    <!-- Pipeline por Etapa + Rendimiento del Equipo (Admin) -->
+    <div class={`grid grid-cols-1 ${user.role === 'admin' ? 'lg:grid-cols-2' : ''} gap-6`}>
+      <div class="p-6 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-semibold text-white">Pipeline de Oportunidades por Etapa</h2>
+          <span class="text-xs text-slate-400">{metrics.openDealsCount} abiertas</span>
+        </div>
+        <div class="space-y-3">
+          {(Object.keys(stageLabels) as DealStage[]).map((stage) => {
+            const info = stageLabels[stage];
+            const stats = metrics.stageBreakdown[stage];
+            const pct = Math.round((stats.value / totalDealsValue) * 100);
+            return (
+              <div>
+                <div class="flex justify-between text-xs mb-1">
+                  <span class="text-slate-300 font-medium">
+                    {info.label} ({stats.count})
+                  </span>
+                  <span class="text-slate-400">
+                    ${stats.value.toLocaleString('en-US')} ({pct}%)
+                  </span>
+                </div>
+                <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div class={`h-full rounded-full ${info.color}`} style={`width: ${pct}%`}></div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {user.role === 'admin' && (
+        <div class="p-6 rounded-2xl bg-slate-900/70 border border-amber-500/20 space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-base font-semibold text-white">Rendimiento del Equipo Comercial</h2>
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+              Solo Admin
+            </span>
+          </div>
+          <div class="space-y-3">
+            {teamSummaries.map((member) => (
+              <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-4">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="font-medium text-sm text-white">{member.name}</span>
+                    <span class="text-[10px] uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                      {member.role}
+                    </span>
+                  </div>
+                  <div class="text-xs text-slate-400">{member.email}</div>
+                </div>
+                <div class="text-right">
+                  <div class="text-sm font-semibold text-indigo-300">
+                    ${member.pipelineValue.toLocaleString('en-US')}
+                  </div>
+                  <div class="text-xs text-slate-400">
+                    {member.customerCount} clientes ({member.activeCount} activos)
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+
+    {user.role === 'admin' && emulatorInfo && (
+      <div class="p-6 rounded-2xl bg-slate-900/70 border border-cyan-500/25 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h2 class="text-base font-semibold text-white">Emulación Local AWS (aws/aws-emulator)</h2>
+            <p class="text-xs text-slate-400">
+              Endpoint local: <code class="text-cyan-300">{emulatorInfo.endpoint}</code>
+            </p>
+          </div>
+          <span
+            class={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+              emulatorInfo.active
+                ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                : 'bg-slate-800 text-slate-300 border-slate-700'
+            }`}
+          >
+            <span class={`w-1.5 h-1.5 rounded-full ${emulatorInfo.active ? 'bg-cyan-400' : 'bg-slate-500'}`}></span>
+            {emulatorInfo.active ? `Activo en ${emulatorInfo.endpoint}` : 'Inactivo — ejecuta npm run dev:emulator'}
+          </span>
+        </div>
+
+        {emulatorInfo.active ? (
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div class="p-4 rounded-xl bg-slate-950/75 border border-slate-800">
+              <div class="text-slate-400 uppercase tracking-wider mb-1">Cuenta Emulada STS</div>
+              <div class="text-sm font-semibold text-white">{emulatorInfo.accountId}</div>
+              <div class="text-slate-400 truncate mt-1">{emulatorInfo.callerArn}</div>
+            </div>
+            <div class="p-4 rounded-xl bg-slate-950/75 border border-slate-800">
+              <div class="text-slate-400 uppercase tracking-wider mb-1">App Amplify Gen 3</div>
+              <div class="text-sm font-semibold text-white">{emulatorInfo.amplifyAppName}</div>
+              <div class="text-cyan-300 truncate mt-1">{emulatorInfo.amplifyAppArn}</div>
+            </div>
+            <div class="p-4 rounded-xl bg-slate-950/75 border border-slate-800">
+              <div class="text-slate-400 uppercase tracking-wider mb-1">Bucket S3 de Respaldos</div>
+              <div class="text-sm font-semibold text-white">s3://{emulatorInfo.bucketName}/</div>
+              <div class="text-slate-400 mt-1">{emulatorInfo.snapshotCount ?? 0} snapshots guardados</div>
+            </div>
+          </div>
+        ) : (
+          <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-400">
+            Inicia el entorno emulado con <code class="text-cyan-300">npm run dev:emulator</code> para probar las APIs locales de
+            <code class="text-slate-200">amplifygen3</code>, <code class="text-slate-200">s3</code> y <code class="text-slate-200">sts</code>.
+            {emulatorInfo.error && <span class="block text-rose-300 mt-1">Detalle: {emulatorInfo.error}</span>}
+          </div>
+        )}
+      </div>
+    )}
+
+    <!-- Clientes Recientes & Oportunidades Recientes -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div class="rounded-2xl bg-slate-900/70 border border-slate-800 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+          <h2 class="text-base font-semibold text-white">Clientes Recientes</h2>
+          <span class="text-xs text-slate-400">Rol: {user.role.toUpperCase()}</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm">
+            <thead class="bg-slate-950/60 text-slate-400 text-xs uppercase">
+              <tr>
+                <th class="px-5 py-3">Cliente</th>
+                <th class="px-5 py-3">Estado</th>
+                <th class="px-5 py-3">Valor</th>
+                <th class="px-5 py-3">Responsable</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/70">
+              {recentCustomers.map((c) => (
+                <tr class="hover:bg-slate-800/30 transition-colors">
+                  <td class="px-5 py-3.5">
+                    <div class="font-medium text-white">{c.name}</div>
+                    <div class="text-xs text-slate-400">{c.company}</div>
+                  </td>
+                  <td class="px-5 py-3.5">
+                    <span
+                      class={`px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                        c.status === 'active'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : c.status === 'lead'
+                          ? 'bg-amber-500/15 text-amber-300'
+                          : 'bg-slate-700/50 text-slate-300'
+                      }`}
+                    >
+                      {c.status}
+                    </span>
+                  </td>
+                  <td class="px-5 py-3.5 text-slate-200">${c.dealValue.toLocaleString('en-US')}</td>
+                  <td class="px-5 py-3.5 text-slate-400">{c.ownerName}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="rounded-2xl bg-slate-900/70 border border-slate-800 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+          <h2 class="text-base font-semibold text-white">Oportunidades Recientes</h2>
+          <a href="/crm#deals" class="text-xs text-indigo-400 hover:text-indigo-300">Gestionar &rarr;</a>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm">
+            <thead class="bg-slate-950/60 text-slate-400 text-xs uppercase">
+              <tr>
+                <th class="px-5 py-3">Oportunidad</th>
+                <th class="px-5 py-3">Etapa</th>
+                <th class="px-5 py-3">Monto</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/70">
+              {recentDeals.map((d) => (
+                <tr class="hover:bg-slate-800/30 transition-colors">
+                  <td class="px-5 py-3.5">
+                    <div class="font-medium text-white">{d.title}</div>
+                    <div class="text-xs text-slate-400">{d.company} &bull; {d.ownerName}</div>
+                  </td>
+                  <td class="px-5 py-3.5">
+                    <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-200">
+                      {stageLabels[d.stage].label}
+                    </span>
+                  </td>
+                  <td class="px-5 py-3.5 text-slate-200">${d.value.toLocaleString('en-US')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</BaseLayout>
