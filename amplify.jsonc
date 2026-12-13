@@ -1,0 +1,24 @@
+{
+  // Configuración de AWS Amplify Gen 3 para NexusCRM (AstroJS 7 SSR)
+  "name": "nexus-crm-amplify-gen3",
+  "env": {
+    "preview": {},
+    "production": {}
+  },
+  "deploy": {
+    "install": "npm ci",
+    "build": "npm run build",
+    "output_directory": ".amplify"
+  },
+  "backend": {
+    "auth": {
+      "appName": "NexusCRM",
+      "emailAndPassword": {
+        "enabled": true
+      },
+      "trustedOrigins": [
+        "http://localhost:4321"
+      ]
+    }
+  }
+}

@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+.astro/
+.amplify/
+
+# Environment variables (keep .examen.env tracked!)
+.env
+.env.*
+!.examen.env
+
+# Amplify Gen 3 local runtime & secrets
+.secrets/
+amplify.local.json
+
+# Logs & OS
+*.log
+.DS_Store
